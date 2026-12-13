@@ -5,7 +5,9 @@ Adds an ink layer to **claude.ai in Safari on iPad**. Pencil writes; finger stil
 
 ## Install on iPad (recommended: Userscripts app)
 1. App Store → install **Userscripts** (free, by Justin Wasack)
-2. Settings → Apps → Safari → Extensions → **Userscripts** → On → allow **claude.ai**
+2. Settings → Apps → Safari → Extensions → **Userscripts** → On → **All Websites: Allow**
+   - Needed so Claude Ink can run inside file previews, which load from other Claude sites
+   - On any non-Claude site the script stops immediately and does nothing
 3. Open the Userscripts app → pick a folder for scripts (e.g. iCloud Drive/Userscripts)
 4. Save `claude-ink.user.js` into that folder (Files app)
 5. Open claude.ai in Safari → ✏️ button appears on the right edge
@@ -27,8 +29,8 @@ Adds an ink layer to **claude.ai in Safari on iPad**. Pencil writes; finger stil
 | 👁️ | Hide/show ink |
 | 🗑️ | Clear this chat's ink |
 
-- Ink is pinned to the paragraph you wrote on, so it moves with that text (scrolling, replies streaming in, panels opening)
+- When you lift the Pencil, the stroke is placed inside the paragraph you wrote on, so it scrolls with the text exactly
 - Saved per chat in the browser (localStorage); comes back when you reopen the chat
 - Pencil in the message box still uses iPadOS **Scribble** (handwriting → text)
-- Works over file previews (.docx, artifacts) shown inside claude.ai; while ink is on, those previews can't be scrolled or tapped — turn ✏️ off to use them
+- Works inside file previews (.docx, artifacts) shown in claude.ai: ink scrolls with the document; one toolbar controls everything
 - Works on desktop too, with a mouse
