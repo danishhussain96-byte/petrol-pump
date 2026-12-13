@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      2.0.0
+// @version      2.1.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls. Works on file previews too.
 // @match        https://*/*
 // @run-at       document-idle
@@ -127,8 +127,8 @@
         if (!best || best.d > 24) break;
         el = best.k;
       }
-      if (!el || el === D.body || el === D.documentElement) return null;
-      return el;
+      if (!el || el === D.documentElement) return null;
+      return el;   // may be <body>: e.g. a picture filling a whole preview frame
     }
     function pathOf(el) {
       const path = [];
