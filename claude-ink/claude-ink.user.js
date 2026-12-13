@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      1.0.0
+// @version      1.2.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -36,16 +36,23 @@
   const canvas = document.createElement('canvas');
   canvas.id = 'claude-ink-canvas';
   Object.assign(canvas.style, {
-    position: 'fixed', inset: '0', width: '100vw', height: '100vh',
-    pointerEvents: 'none', zIndex: '2147483000',
+    position: 'fixed', left: '0', top: '0', right: 'auto', bottom: 'auto',
+    pointerEvents: 'none', zIndex: '2147483000', touchAction: 'none',
   });
-  const ctx = canvas.getContext('2d');
+  // desynchronized = low-latency canvas (ink follows the Pencil tip with less lag)
+  const ctx = canvas.getContext('2d', { desynchronized: true }) || canvas.getContext('2d');
   document.body.appendChild(canvas);
 
   function sizeCanvas() {
+    // Size in exact px, never 100vh: on iPad Safari 100vh is taller than the visible
+    // area, which stretched the ink and put it below the Pencil tip.
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(innerWidth * dpr);
-    canvas.height = Math.round(innerHeight * dpr);
+    const w = document.documentElement.clientWidth || innerWidth;
+    const h = innerHeight;
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     redraw();
   }
@@ -63,13 +70,17 @@
     while (el && !isScrollable(el)) el = el.parentElement;
     return el || document.scrollingElement || document.documentElement;
   }
-  function origin() {
-    const s = st.scroller || (st.scroller = findScroller());
+  // Each stroke remembers the scroll area it was drawn on (chat, file preview...),
+  // so ink in one area never jumps when you write in another.
+  const anchor = (stroke, el) => Object.defineProperty(stroke, '_el', { value: el, writable: true, enumerable: false });
+  const elOf = stroke => (stroke._el && stroke._el.isConnected) ? stroke._el : (st.scroller && st.scroller.isConnected ? st.scroller : (st.scroller = findScroller()));
+  function origin(el) {
+    const s = el || st.scroller || (st.scroller = findScroller());
     const isRoot = s === document.scrollingElement || s === document.documentElement;
     const r = isRoot ? { left: 0, top: 0 } : s.getBoundingClientRect();
     return { x: r.left - s.scrollLeft, y: r.top - s.scrollTop };
   }
-  const toContent = (cx, cy) => { const o = origin(); return [cx - o.x, cy - o.y]; };
+  const toContent = (cx, cy, el) => { const o = origin(el); return [cx - o.x, cy - o.y]; };
 
   // ---------- Rendering ----------
   function drawStroke(s, o) {
@@ -79,6 +90,7 @@
     ctx.globalAlpha = s.alpha;
     ctx.strokeStyle = ctx.fillStyle = s.color;
     ctx.lineCap = ctx.lineJoin = 'round';
+    if (s.pred && s.pred.length) p.push(...s.pred);   // predicted tip points (drawn, never saved)
     if (p.length === 1) {
       ctx.beginPath();
       ctx.arc(p[0][0] + o.x, p[0][1] + o.y, s.width * (0.5 + p[0][2]) / 2, 0, Math.PI * 2);
@@ -102,14 +114,16 @@
         ctx.stroke();
       }
     }
+    if (s.pred && s.pred.length) p.length -= s.pred.length;
     ctx.restore();
   }
   function redraw() {
-    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!st.visible) return;
-    const o = origin();
-    for (const s of st.strokes) drawStroke(s, o);
-    if (st.cur && st.cur.tool !== 'eraser') drawStroke(st.cur, o);
+    const cache = new Map();
+    const o = el => { if (!cache.has(el)) cache.set(el, origin(el)); return cache.get(el); };
+    for (const s of st.strokes) drawStroke(s, o(elOf(s)));
+    if (st.cur && st.cur.tool !== 'eraser') drawStroke(st.cur, o(elOf(st.cur)));
   }
   let rafPending = false;
   const scheduleRedraw = () => {
@@ -134,11 +148,12 @@
   }
 
   // ---------- Eraser: removes whole strokes it touches ----------
-  function eraseAt(x, y) {
+  function eraseAt(cx, cy) {
     const r = TOOLS.eraser.width;
     const before = st.strokes.length;
     const removed = [];
     st.strokes = st.strokes.filter(s => {
+      const [x, y] = toContent(cx, cy, elOf(s));
       const hit = s.pts.some(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < (r + s.width / 2) ** 2);
       if (hit) removed.push(s);
       return !hit;
@@ -162,18 +177,19 @@
     e.preventDefault();
     e.stopPropagation();
     activeId = e.pointerId;
-    st.scroller = findScroller(e.clientX, e.clientY);
-    const [x, y] = toContent(e.clientX, e.clientY);
-    const pressure = e.pointerType === 'pen' ? (e.pressure || 0.5) : 0.5;
+    const el = findScroller(e.clientX, e.clientY);
     if (st.tool === 'eraser') {
       st.cur = { tool: 'eraser', pts: [] };
       st.lastErase = [];
-      eraseAt(x, y);
+      eraseAt(e.clientX, e.clientY);
       return;
     }
+    const [x, y] = toContent(e.clientX, e.clientY, el);
+    const pressure = e.pointerType === 'pen' ? (e.pressure || 0.5) : 0.5;
     const t = TOOLS[st.tool];
     st.cur = { tool: st.tool, color: st.color, width: t.width, alpha: t.alpha, pts: [[x, y, pressure]] };
-    scheduleRedraw();
+    anchor(st.cur, el);
+    redraw();   // draw the first dot immediately, no frame wait
   }
   function onMove(e) {
     if (!st.cur || e.pointerId !== activeId) return;
@@ -181,13 +197,19 @@
     e.stopPropagation();
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of (evs.length ? evs : [e])) {
-      const [x, y] = toContent(ev.clientX, ev.clientY);
-      if (st.cur.tool === 'eraser') { eraseAt(x, y); continue; }
+      if (st.cur.tool === 'eraser') { eraseAt(ev.clientX, ev.clientY); continue; }
+      const [x, y] = toContent(ev.clientX, ev.clientY, st.cur._el);
       const last = st.cur.pts[st.cur.pts.length - 1];
       if ((last[0] - x) ** 2 + (last[1] - y) ** 2 < 1) continue;
       st.cur.pts.push([x, y, ev.pointerType === 'pen' ? (ev.pressure || 0.5) : 0.5]);
     }
-    scheduleRedraw();
+    if (st.cur.tool !== 'eraser') {
+      // Predicted points close the gap between the ink and the tip while moving fast
+      const pe = e.getPredictedEvents ? e.getPredictedEvents() : [];
+      const lastP = st.cur.pts[st.cur.pts.length - 1];
+      st.cur.pred = pe.slice(0, 2).map(ev => [...toContent(ev.clientX, ev.clientY, st.cur._el), lastP[2]]);
+    }
+    redraw();   // draw on the event itself, not a frame later
   }
   function onUp(e) {
     if (!st.cur || e.pointerId !== activeId) return;
@@ -195,6 +217,7 @@
     if (st.cur.tool === 'eraser') {
       if (st.lastErase && st.lastErase.length) st.history.push({ type: 'erase', strokes: st.lastErase });
     } else {
+      delete st.cur.pred;
       st.strokes.push(st.cur);
       st.history.push({ type: 'draw' });
       st.redo = [];
@@ -222,6 +245,7 @@
 
   document.addEventListener('scroll', scheduleRedraw, { capture: true, passive: true });
   addEventListener('resize', sizeCanvas);
+  if (window.visualViewport) visualViewport.addEventListener('resize', sizeCanvas);
 
   // claude.ai is a single-page app: swap ink when the conversation changes
   setInterval(() => {
@@ -255,7 +279,7 @@
     #claude-ink-bar{position:fixed;right:10px;top:50%;transform:translateY(-50%);z-index:2147483001;
       display:flex;flex-direction:column;align-items:center;gap:6px;padding:6px;border-radius:14px;
       background:rgba(30,30,30,.88);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
-      box-shadow:0 4px 18px rgba(0,0,0,.3);font:14px system-ui,sans-serif;user-select:none;-webkit-user-select:none;
+      box-shadow:0 4px 18px rgba(0,0,0,.3);max-height:96vh;overflow-y:auto;font:14px system-ui,sans-serif;user-select:none;-webkit-user-select:none;
       touch-action:manipulation}
     #claude-ink-bar button{all:unset;box-sizing:border-box;width:38px;height:38px;border-radius:10px;
       display:flex;align-items:center;justify-content:center;cursor:pointer;color:#fff;font-size:18px}
@@ -268,6 +292,11 @@
     #claude-ink-bar.active .more{display:flex}
     #claude-ink-bar.active #ink-toggle{background:#d97757}
     body.claude-ink-on{-webkit-user-select:none;user-select:none}
+    /* File previews (docx, artifacts) live in iframes: let the Pencil reach the ink layer over them */
+    body.claude-ink-on iframe{pointer-events:none!important}
+    /* Popover reset so canvas/toolbar can sit in the browser's top layer above modal previews */
+    #claude-ink-canvas[popover]{margin:0;padding:0;border:0;background:transparent;overflow:visible;max-width:none;max-height:none}
+    #claude-ink-bar[popover]{margin:0;inset:auto;right:10px;top:50%;border:0;color:inherit;overflow:visible}
   `;
   document.head.appendChild(css);
 
@@ -332,7 +361,37 @@
   // Expose a tiny API (handy for testing / debugging)
   window.__claudeInk = { state: st, setOn, undo, redo, redraw };
 
+  // ---------- Stay above modal file previews ----------
+  // Previews opened as <dialog>/popover sit in the "top layer", above any z-index.
+  // Putting the canvas and toolbar in the top layer too (re-shown last) keeps ink visible on them.
+  const topLayer = typeof canvas.showPopover === 'function';
+  function raise() {
+    if (!topLayer) return;
+    // A modal <dialog> makes everything outside it untappable, so the toolbar moves inside it
+    const modal = [...document.querySelectorAll('dialog[open]')].filter(d => { try { return d.matches(':modal'); } catch (_) { return false; } }).pop();
+    const home = modal || document.body;
+    if (bar.parentElement !== home) {
+      try { if (bar.matches(':popover-open')) bar.hidePopover(); } catch (_) {}
+      home.appendChild(bar);
+    }
+    for (const el of modal ? [canvas] : [canvas, bar]) {
+      try {
+        if (!el.hasAttribute('popover')) el.setAttribute('popover', 'manual');
+        if (el.matches(':popover-open')) el.hidePopover();
+        el.showPopover();
+      } catch (_) { /* not supported: fall back to z-index */ }
+    }
+  }
+  let lastTop = '';
+  const topObs = new MutationObserver(() => {
+    const sig = [...document.querySelectorAll('dialog[open], :popover-open')]
+      .filter(el => el !== canvas && el !== bar).length + '';
+    if (sig !== lastTop) { lastTop = sig; raise(); }
+  });
+  topObs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'popover', 'class'] });
+
   sizeCanvas();
   load();
+  raise();
   refreshBar();
 })();
