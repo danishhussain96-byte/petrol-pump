@@ -1,0 +1,162 @@
+/* ==UserStyle==
+@name           Claude Tweaks
+@namespace      claude-tweaks
+@version        1.0.0
+@description    Themes, custom accent, wider chat, fonts and code-block polish for claude.ai
+@license        MIT
+@preprocessor   stylus
+
+@var select theme "Theme" {
+  "Claude default*": "default",
+  "Midnight (OLED black)": "oled",
+  "Nord": "nord",
+  "Solarized Light": "solarized"
+}
+@var checkbox useAccent  "Use custom accent colour" 0
+@var color    accent     "Accent colour" #d97757
+@var range    chatWidth  "Chat column width" [48, 36, 120, 2, "rem"]
+@var range    fontSize   "Message font size" [16, 12, 24, 1, "px"]
+@var select   fontFamily "Message font" {
+  "Claude default*": "inherit",
+  "System UI": "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+  "Inter": "Inter, system-ui, sans-serif",
+  "Georgia (serif)": "Georgia, 'Times New Roman', serif",
+  "Monospace": "'JetBrains Mono', 'Fira Code', Consolas, monospace"
+}
+@var range    codeSize   "Code font size" [14, 11, 20, 1, "px"]
+@var checkbox userBubble "Accent border on your messages" 1
+@var checkbox thinScroll "Thin scrollbars" 1
+==/UserStyle== */
+
+@-moz-document domain("claude.ai") {
+
+  /* ---------- Theme palettes (Claude uses "H S% L%" CSS variables) ---------- */
+  if theme == "oled" {
+    :root, html, html.dark, html[data-mode] {
+      --bg-000: 0 0% 5% !important;
+      --bg-100: 0 0% 0% !important;
+      --bg-200: 0 0% 3% !important;
+      --bg-300: 0 0% 6% !important;
+      --bg-400: 0 0% 9% !important;
+      --bg-500: 0 0% 13% !important;
+      --text-000: 0 0% 100% !important;
+      --text-100: 0 0% 94% !important;
+      --text-200: 0 0% 80% !important;
+      --text-300: 0 0% 68% !important;
+      --text-400: 0 0% 55% !important;
+      --text-500: 0 0% 45% !important;
+      --border-100: 0 0% 100% / 0.08 !important;
+      --border-200: 0 0% 100% / 0.12 !important;
+      --border-300: 0 0% 100% / 0.16 !important;
+      --border-400: 0 0% 100% / 0.22 !important;
+      color-scheme: dark;
+    }
+  }
+
+  if theme == "nord" {
+    :root, html, html.dark, html[data-mode] {
+      --bg-000: 220 16% 26% !important;
+      --bg-100: 220 16% 22% !important;
+      --bg-200: 220 16% 19% !important;
+      --bg-300: 220 17% 30% !important;
+      --bg-400: 220 16% 34% !important;
+      --bg-500: 220 16% 38% !important;
+      --text-000: 218 27% 96% !important;
+      --text-100: 218 27% 92% !important;
+      --text-200: 219 28% 88% !important;
+      --text-300: 219 20% 75% !important;
+      --text-400: 219 14% 62% !important;
+      --text-500: 219 12% 52% !important;
+      --border-100: 219 28% 88% / 0.10 !important;
+      --border-200: 219 28% 88% / 0.15 !important;
+      --border-300: 219 28% 88% / 0.20 !important;
+      --border-400: 219 28% 88% / 0.28 !important;
+      --accent-main-000: 193 43% 67% !important;
+      --accent-main-100: 193 43% 67% !important;
+      --accent-main-200: 210 34% 63% !important;
+      color-scheme: dark;
+    }
+  }
+
+  if theme == "solarized" {
+    :root, html, html.dark, html[data-mode] {
+      --bg-000: 44 87% 98% !important;
+      --bg-100: 44 87% 94% !important;
+      --bg-200: 46 42% 88% !important;
+      --bg-300: 46 42% 84% !important;
+      --bg-400: 46 30% 80% !important;
+      --bg-500: 46 25% 75% !important;
+      --text-000: 192 81% 10% !important;
+      --text-100: 192 81% 14% !important;
+      --text-200: 194 14% 30% !important;
+      --text-300: 196 13% 40% !important;
+      --text-400: 186 8% 50% !important;
+      --text-500: 186 8% 58% !important;
+      --border-100: 192 81% 14% / 0.10 !important;
+      --border-200: 192 81% 14% / 0.15 !important;
+      --border-300: 192 81% 14% / 0.20 !important;
+      --border-400: 192 81% 14% / 0.28 !important;
+      --accent-main-000: 205 69% 49% !important;
+      --accent-main-100: 205 69% 49% !important;
+      --accent-main-200: 205 69% 42% !important;
+      color-scheme: light;
+    }
+  }
+
+  /* ---------- Custom accent ---------- */
+  if useAccent {
+    acH = round(unit(hue(accent), ""), 1)
+    acS = round(saturation(accent), 1)
+    acL = round(lightness(accent), 1)
+    :root, html, html.dark, html[data-mode] {
+      --accent-main-000: acH acS (acL + 6%) !important;
+      --accent-main-100: acH acS acL !important;
+      --accent-main-200: acH acS (acL - 8%) !important;
+      --accent-brand: acH acS acL !important;
+    }
+  }
+
+  /* ---------- Wider chat column ---------- */
+  main .mx-auto.max-w-3xl,
+  main .max-w-3xl,
+  fieldset.max-w-3xl,
+  div[class*="max-w-3xl"]:has(> fieldset) {
+    max-width: chatWidth !important;
+  }
+
+  /* ---------- Message typography ---------- */
+  .font-claude-response,
+  .font-claude-message,
+  .font-user-message,
+  [data-testid="user-message"] {
+    font-size: fontSize !important;
+    if fontFamily != "inherit" {
+      font-family: unquote(fontFamily) !important;
+    }
+  }
+
+  /* ---------- Code blocks ---------- */
+  pre, pre code, code {
+    font-size: codeSize !important;
+    font-family: "JetBrains Mono", "Fira Code", Consolas, ui-monospace, monospace !important;
+  }
+  pre {
+    border-radius: 10px !important;
+  }
+
+  /* ---------- Highlight your own messages ---------- */
+  if userBubble {
+    [data-testid="user-message"] {
+      border-left: 3px solid unquote("hsl(var(--accent-main-100))") !important;
+      padding-left: 0.75rem !important;
+    }
+  }
+
+  /* ---------- Thin scrollbars ---------- */
+  if thinScroll {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: unquote("hsl(var(--text-500) / 0.5)") transparent;
+    }
+  }
+}
