@@ -21,6 +21,7 @@ Adds an ink layer to **claude.ai in Safari on iPad**. Pencil writes; finger stil
 |---|---|
 | ✏️ | Ink mode on/off (Alt+D on a keyboard) |
 | 🖊️ / 🖍️ / 🧽 | Pen (pressure-sensitive) / highlighter / stroke eraser |
+| ● (size) | Tip size: presets, − / + fine-tune, **P** = pressure on/off (off = fixed width) |
 | Colours | Red, blue, green, orange, black, white |
 | ↶ ↷ | Undo / redo (Ctrl/⌘+Z, Shift for redo) |
 | 👁️ | Hide/show ink |

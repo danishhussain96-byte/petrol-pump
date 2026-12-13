@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      1.2.0
+// @version      1.3.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -31,6 +31,22 @@
     path: location.pathname,
   };
   const storeKey = () => 'claude-ink:' + st.path;
+
+  // Tip sizes (px), adjustable per tool and remembered between visits
+  const SIZE = {
+    pen:         { presets: [1, 2, 3, 5, 8, 12],  min: 0.5, max: 24,  step: 0.5 },
+    highlighter: { presets: [6, 10, 16, 24, 34],  min: 4,   max: 60,  step: 2 },
+    eraser:      { presets: [8, 16, 28, 44],      min: 4,   max: 100, step: 4 },
+  };
+  const prefs = { size: { pen: TOOLS.pen.width, highlighter: TOOLS.highlighter.width, eraser: TOOLS.eraser.width }, pressure: true };
+  try {
+    const saved = JSON.parse(localStorage.getItem('claude-ink-prefs') || '{}');
+    Object.assign(prefs.size, saved.size || {});
+    if (typeof saved.pressure === 'boolean') prefs.pressure = saved.pressure;
+  } catch (_) {}
+  const savePrefs = () => { try { localStorage.setItem('claude-ink-prefs', JSON.stringify(prefs)); } catch (_) {} };
+  const clampSize = (tool, v) => Math.min(SIZE[tool].max, Math.max(SIZE[tool].min, Math.round(v / SIZE[tool].step) * SIZE[tool].step));
+  const penPressure = ev => (ev.pointerType === 'pen' && prefs.pressure) ? (ev.pressure || 0.5) : 0.5;
 
   // ---------- Canvas ----------
   const canvas = document.createElement('canvas');
@@ -149,7 +165,7 @@
 
   // ---------- Eraser: removes whole strokes it touches ----------
   function eraseAt(cx, cy) {
-    const r = TOOLS.eraser.width;
+    const r = prefs.size.eraser / 2 + 4;
     const before = st.strokes.length;
     const removed = [];
     st.strokes = st.strokes.filter(s => {
@@ -185,9 +201,8 @@
       return;
     }
     const [x, y] = toContent(e.clientX, e.clientY, el);
-    const pressure = e.pointerType === 'pen' ? (e.pressure || 0.5) : 0.5;
     const t = TOOLS[st.tool];
-    st.cur = { tool: st.tool, color: st.color, width: t.width, alpha: t.alpha, pts: [[x, y, pressure]] };
+    st.cur = { tool: st.tool, color: st.color, width: prefs.size[st.tool], alpha: t.alpha, pts: [[x, y, penPressure(e)]] };
     anchor(st.cur, el);
     redraw();   // draw the first dot immediately, no frame wait
   }
@@ -201,7 +216,7 @@
       const [x, y] = toContent(ev.clientX, ev.clientY, st.cur._el);
       const last = st.cur.pts[st.cur.pts.length - 1];
       if ((last[0] - x) ** 2 + (last[1] - y) ** 2 < 1) continue;
-      st.cur.pts.push([x, y, ev.pointerType === 'pen' ? (ev.pressure || 0.5) : 0.5]);
+      st.cur.pts.push([x, y, penPressure(ev)]);
     }
     if (st.cur.tool !== 'eraser') {
       // Predicted points close the gap between the ink and the tip while moving fast
@@ -287,6 +302,12 @@
     #claude-ink-bar button.on{background:rgba(255,255,255,.25)}
     #claude-ink-bar .sw{width:24px;height:24px;border-radius:50%;border:2px solid rgba(255,255,255,.5)}
     #claude-ink-bar button.on .sw{border-color:#fff;box-shadow:0 0 0 2px #fff}
+    #claude-ink-bar .dot{display:block;border-radius:50%;background:currentColor;box-shadow:0 0 0 1px rgba(255,255,255,.6)}
+    #claude-ink-bar .sizes{display:none;flex-direction:column;align-items:center;gap:4px;padding:4px 0;border-radius:10px;background:rgba(255,255,255,.07)}
+    #claude-ink-bar .sizes.open{display:flex}
+    #claude-ink-bar .sizes button{height:34px}
+    #claude-ink-bar #ink-size-val{color:#fff;font:600 12px system-ui,sans-serif;min-height:16px}
+    #claude-ink-bar #ink-pressure{font-size:12px;font-weight:700}
     #claude-ink-bar hr{width:24px;border:0;border-top:1px solid rgba(255,255,255,.2);margin:2px 0}
     #claude-ink-bar .more{display:none;flex-direction:column;align-items:center;gap:6px}
     #claude-ink-bar.active .more{display:flex}
@@ -309,6 +330,14 @@
       btn('ink-pen', '🖊️', 'Pen') +
       btn('ink-hl', '🖍️', 'Highlighter') +
       btn('ink-eraser', '🧽', 'Eraser') +
+      `<button id="ink-size" title="Tip size" aria-label="Tip size"><span class="dot"></span></button>` +
+      `<div class="sizes" id="ink-sizes">` +
+        `<div id="ink-presets" style="display:contents"></div>` +
+        btn('ink-minus', '−', 'Thinner') +
+        `<span id="ink-size-val"></span>` +
+        btn('ink-plus', '+', 'Thicker') +
+        btn('ink-pressure', 'P', 'Pressure: tip gets thicker when you press harder') +
+      `</div>` +
       `<hr>` +
       COLORS.map((c, i) => `<button class="ink-color" data-c="${c}" title="Colour ${i + 1}" aria-label="Colour ${c}"><span class="sw" style="background:${c}"></span></button>`).join('') +
       `<hr>` +
@@ -328,7 +357,22 @@
     $('ink-eraser').classList.toggle('on', st.tool === 'eraser');
     $('ink-eye').classList.toggle('on', !st.visible);
     bar.querySelectorAll('.ink-color').forEach(b => b.classList.toggle('on', b.dataset.c === st.color));
+    // Tip size controls
+    const t = st.tool, w = prefs.size[t];
+    const dotPx = v => Math.max(3, Math.min(26, t === 'pen' ? v * 1.6 : v * 0.7));
+    const dotCol = t === 'eraser' ? '#fff' : st.color;
+    const d = $('ink-size').querySelector('.dot');
+    Object.assign(d.style, { width: dotPx(w) + 'px', height: dotPx(w) + 'px', color: dotCol });
+    $('ink-size').classList.toggle('on', st.showSizes);
+    $('ink-sizes').classList.toggle('open', !!st.showSizes);
+    $('ink-presets').innerHTML = SIZE[t].presets.map(v =>
+      `<button class="ink-preset${v === w ? ' on' : ''}" data-s="${v}" title="${v}px" aria-label="Size ${v}"><span class="dot" style="width:${dotPx(v)}px;height:${dotPx(v)}px;color:${dotCol}"></span></button>`).join('');
+    $('ink-size-val').textContent = w + 'px';
+    $('ink-pressure').style.display = t === 'pen' ? '' : 'none';
+    $('ink-pressure').classList.toggle('on', prefs.pressure);
+    $('ink-pressure').title = prefs.pressure ? 'Pressure on: press harder for a thicker line (tap for fixed size)' : 'Pressure off: fixed tip size (tap to turn on)';
   }
+  const setSize = v => { prefs.size[st.tool] = clampSize(st.tool, v); savePrefs(); };
   const setOn = v => { st.on = v; refreshBar(); };
 
   bar.addEventListener('click', e => {
@@ -343,7 +387,12 @@
       case 'ink-redo': redo(); break;
       case 'ink-eye': st.visible = !st.visible; scheduleRedraw(); break;
       case 'ink-clear': clearAll(); break;
+      case 'ink-size': st.showSizes = !st.showSizes; break;
+      case 'ink-minus': setSize(prefs.size[st.tool] - SIZE[st.tool].step); break;
+      case 'ink-plus': setSize(prefs.size[st.tool] + SIZE[st.tool].step); break;
+      case 'ink-pressure': prefs.pressure = !prefs.pressure; savePrefs(); break;
       default:
+        if (b.dataset.s) { setSize(+b.dataset.s); break; }
         if (b.dataset.c) { st.color = b.dataset.c; if (st.tool === 'eraser') st.tool = 'pen'; }
     }
     refreshBar();
