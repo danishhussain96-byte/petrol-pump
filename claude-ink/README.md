@@ -27,7 +27,7 @@ Adds an ink layer to **claude.ai in Safari on iPad**. Pencil writes; finger stil
 | 👁️ | Hide/show ink |
 | 🗑️ | Clear this chat's ink |
 
-- Ink sticks to the text as you scroll
+- Ink is pinned to the paragraph you wrote on, so it moves with that text (scrolling, replies streaming in, panels opening)
 - Saved per chat in the browser (localStorage); comes back when you reopen the chat
 - Pencil in the message box still uses iPadOS **Scribble** (handwriting → text)
 - Works over file previews (.docx, artifacts) shown inside claude.ai; while ink is on, those previews can't be scrolled or tapped — turn ✏️ off to use them

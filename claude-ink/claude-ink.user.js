@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      1.3.0
+// @version      1.4.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls.
 // @match        https://claude.ai/*
 // @run-at       document-idle
@@ -98,6 +98,54 @@
   }
   const toContent = (cx, cy, el) => { const o = origin(el); return [cx - o.x, cy - o.y]; };
 
+  // ---------- Element anchoring ----------
+  // Each stroke is pinned to the element you wrote on (a paragraph, a list item...).
+  // Its points are stored relative to that element's top-left corner, so the ink
+  // moves with that text however the page scrolls or shifts.
+  const INLINE = /^(inline|contents)/;
+  function anchorAt(x, y) {
+    const hidden = [canvas, bar].map(el => [el, el.style.visibility]);
+    hidden.forEach(([el]) => { el.style.visibility = 'hidden'; });
+    let el = document.elementFromPoint(x, y);
+    hidden.forEach(([el, v]) => { el.style.visibility = v; });
+    if (!el) return null;
+    // A scroll area itself never moves: pin to its content instead
+    while (el && isScrollable(el)) {
+      const kids = [...el.children].filter(k => { const r = k.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      el = kids.find(k => { const r = k.getBoundingClientRect(); return y >= r.top && y <= r.bottom; })
+        || kids.reduce((best, k) => { const r = k.getBoundingClientRect(), d = Math.min(Math.abs(r.top - y), Math.abs(r.bottom - y));
+             return !best || d < best.d ? { k, d } : best; }, null)?.k || null;
+    }
+    // Inline bits (bold, links) get re-rendered often: use their block
+    while (el && el.parentElement && INLINE.test(getComputedStyle(el).display)) el = el.parentElement;
+    if (!el || el === document.body || el === document.documentElement) return null;
+    return el;
+  }
+  function pathOf(el) {
+    const path = [];
+    while (el && el !== document.body) {
+      const parent = el.parentElement;
+      if (!parent) return null;
+      path.unshift([...parent.children].indexOf(el));
+      el = parent;
+    }
+    return path;
+  }
+  function resolvePath(path) {
+    let el = document.body;
+    for (const i of path) { el = el && el.children[i]; if (!el) return null; }
+    return el;
+  }
+  // Screen position of a stroke's (0,0), or null if its text is not on the page now
+  function strokeOrigin(s) {
+    if (!s.a) return origin(elOf(s));                       // ink saved by older versions
+    if (!(s._el && s._el.isConnected)) anchor(s, resolvePath(s.a));
+    if (!s._el) return null;
+    const r = s._el.getBoundingClientRect();
+    if (!r.width && !r.height) return null;                 // hidden (e.g. other tab of a preview)
+    return { x: r.left, y: r.top };
+  }
+
   // ---------- Rendering ----------
   function drawStroke(s, o) {
     const p = s.pts;
@@ -136,10 +184,8 @@
   function redraw() {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!st.visible) return;
-    const cache = new Map();
-    const o = el => { if (!cache.has(el)) cache.set(el, origin(el)); return cache.get(el); };
-    for (const s of st.strokes) drawStroke(s, o(elOf(s)));
-    if (st.cur && st.cur.tool !== 'eraser') drawStroke(st.cur, o(elOf(st.cur)));
+    for (const s of st.strokes) { const o = strokeOrigin(s); if (o) drawStroke(s, o); }
+    if (st.cur && st.cur.tool !== 'eraser') { const o = strokeOrigin(st.cur); if (o) drawStroke(st.cur, o); }
   }
   let rafPending = false;
   const scheduleRedraw = () => {
@@ -150,6 +196,8 @@
 
   // ---------- Persistence (per conversation) ----------
   function save() {
+    // Keep each stroke's saved location in step with where its text is now
+    for (const k of st.strokes) if (k.a && k._el && k._el.isConnected) { const pth = pathOf(k._el); if (pth) k.a = pth; }
     try {
       if (st.strokes.length) localStorage.setItem(storeKey(), JSON.stringify(st.strokes));
       else localStorage.removeItem(storeKey());
@@ -169,7 +217,9 @@
     const before = st.strokes.length;
     const removed = [];
     st.strokes = st.strokes.filter(s => {
-      const [x, y] = toContent(cx, cy, elOf(s));
+      const o = strokeOrigin(s);
+      if (!o) return true;
+      const x = cx - o.x, y = cy - o.y;
       const hit = s.pts.some(([px, py]) => (px - x) ** 2 + (py - y) ** 2 < (r + s.width / 2) ** 2);
       if (hit) removed.push(s);
       return !hit;
@@ -193,17 +243,20 @@
     e.preventDefault();
     e.stopPropagation();
     activeId = e.pointerId;
-    const el = findScroller(e.clientX, e.clientY);
     if (st.tool === 'eraser') {
       st.cur = { tool: 'eraser', pts: [] };
       st.lastErase = [];
       eraseAt(e.clientX, e.clientY);
       return;
     }
-    const [x, y] = toContent(e.clientX, e.clientY, el);
     const t = TOOLS[st.tool];
-    st.cur = { tool: st.tool, color: st.color, width: prefs.size[st.tool], alpha: t.alpha, pts: [[x, y, penPressure(e)]] };
-    anchor(st.cur, el);
+    st.cur = { tool: st.tool, color: st.color, width: prefs.size[st.tool], alpha: t.alpha, pts: [] };
+    const el = anchorAt(e.clientX, e.clientY);
+    const path = el && pathOf(el);
+    if (path) { st.cur.a = path; anchor(st.cur, el); }
+    if (!path || !strokeOrigin(st.cur)) { delete st.cur.a; anchor(st.cur, findScroller(e.clientX, e.clientY)); }
+    const o = strokeOrigin(st.cur);
+    st.cur.pts.push([e.clientX - o.x, e.clientY - o.y, penPressure(e)]);
     redraw();   // draw the first dot immediately, no frame wait
   }
   function onMove(e) {
@@ -213,7 +266,8 @@
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of (evs.length ? evs : [e])) {
       if (st.cur.tool === 'eraser') { eraseAt(ev.clientX, ev.clientY); continue; }
-      const [x, y] = toContent(ev.clientX, ev.clientY, st.cur._el);
+      const o = strokeOrigin(st.cur) || { x: 0, y: 0 };
+      const x = ev.clientX - o.x, y = ev.clientY - o.y;
       const last = st.cur.pts[st.cur.pts.length - 1];
       if ((last[0] - x) ** 2 + (last[1] - y) ** 2 < 1) continue;
       st.cur.pts.push([x, y, penPressure(ev)]);
@@ -222,7 +276,8 @@
       // Predicted points close the gap between the ink and the tip while moving fast
       const pe = e.getPredictedEvents ? e.getPredictedEvents() : [];
       const lastP = st.cur.pts[st.cur.pts.length - 1];
-      st.cur.pred = pe.slice(0, 2).map(ev => [...toContent(ev.clientX, ev.clientY, st.cur._el), lastP[2]]);
+      const o = strokeOrigin(st.cur) || { x: 0, y: 0 };
+      st.cur.pred = pe.slice(0, 2).map(ev => [ev.clientX - o.x, ev.clientY - o.y, lastP[2]]);
     }
     redraw();   // draw on the event itself, not a frame later
   }
@@ -259,6 +314,25 @@
   document.addEventListener('touchmove', blockStylus, { capture: true, passive: false });
 
   document.addEventListener('scroll', scheduleRedraw, { capture: true, passive: true });
+  // Text can move without a scroll (a reply streaming in, a panel opening): follow it
+  new MutationObserver(() => { if (st.strokes.length) scheduleRedraw(); })
+    .observe(document.body, { childList: true, subtree: true, characterData: true });
+  addEventListener('touchmove', () => { if (st.strokes.length) scheduleRedraw(); }, { passive: true });
+  // Safety net: every frame, check whether any inked text moved (momentum scrolling,
+  // animations, anything that fires no event) and redraw if it did.
+  let lastSig = '';
+  (function follow() {
+    requestAnimationFrame(follow);
+    if (!st.strokes.length || document.hidden || st.cur) return;
+    const seen = new Map();
+    let sig = '';
+    for (const k of st.strokes) {
+      const key = k._el || k;
+      if (!seen.has(key)) { const o = strokeOrigin(k); seen.set(key, o ? Math.round(o.x) + ',' + Math.round(o.y) : '-'); }
+      sig += seen.get(key) + ';';
+    }
+    if (sig !== lastSig) { lastSig = sig; redraw(); }
+  })();
   addEventListener('resize', sizeCanvas);
   if (window.visualViewport) visualViewport.addEventListener('resize', sizeCanvas);
 
