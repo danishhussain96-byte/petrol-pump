@@ -28,6 +28,7 @@ Adds an ink layer to **claude.ai in Safari on iPad**. Pencil writes; finger stil
 | ↶ ↷ | Undo / redo (Ctrl/⌘+Z, Shift for redo) |
 | 👁️ | Hide/show ink |
 | 🗑️ | Clear this chat's ink |
+| ⓘ | Info panel: frames Claude Ink can see and where the last Pencil touch landed (for troubleshooting) |
 
 - When you lift the Pencil, the stroke is placed inside the paragraph you wrote on, so it scrolls with the text exactly
 - Saved per chat in the browser (localStorage); comes back when you reopen the chat
