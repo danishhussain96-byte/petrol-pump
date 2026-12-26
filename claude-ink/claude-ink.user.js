@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      2.3.0
+// @version      2.4.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls. Works on file previews too.
 // @match        https://*/*
 // @run-at       document-idle
@@ -62,6 +62,10 @@
     Object.assign(canvas.style, {
       position: 'fixed', left: '0', top: '0', right: 'auto', bottom: 'auto',
       pointerEvents: 'none', zIndex: '2147483000',
+      // Set here, not in a style sheet: some pages (quizzes, apps) block added style sheets,
+      // and then Safari would paint this layer white with a black border over the page.
+      margin: '0', padding: '0', border: '0', background: 'transparent', overflow: 'visible',
+      maxWidth: 'none', maxHeight: 'none', outline: 'none', boxShadow: 'none', color: 'transparent',
     });
     const ctx = canvas.getContext('2d', { desynchronized: true }) || canvas.getContext('2d');
     D.body.appendChild(canvas);
@@ -127,7 +131,8 @@
         if (!best || best.d > 24) break;
         el = best.k;
       }
-      if (!el || el === D.documentElement) return null;
+      if (el === D.documentElement) el = D.body;   // empty space: pin to the page itself
+      if (!el) return null;
       return el;   // may be <body>: e.g. a picture filling a whole preview frame
     }
     function pathOf(el) {
@@ -495,7 +500,17 @@
       body.claude-ink-on iframe:not([data-ink-ready]){pointer-events:none!important}
     `;
     (D.head || D.documentElement).appendChild(css);
-    const applyOn = () => D.body.classList.toggle('claude-ink-on', st.on);
+    // Also done in code, not only CSS, for pages that block added style sheets
+    function applyOn() {
+      D.body.classList.toggle('claude-ink-on', st.on);
+      D.body.style.webkitUserSelect = D.body.style.userSelect = st.on ? 'none' : '';
+      for (const f of D.querySelectorAll('iframe')) {
+        // Frames without Claude Ink can't take the Pencil: let it pass through to this page
+        const pass = st.on && !f.dataset.inkReady;
+        if (pass && f.style.pointerEvents !== 'none') { f.dataset.inkPe = f.style.pointerEvents || '-'; f.style.pointerEvents = 'none'; }
+        if (!pass && f.dataset.inkPe) { f.style.pointerEvents = f.dataset.inkPe === '-' ? '' : f.dataset.inkPe; delete f.dataset.inkPe; }
+      }
+    }
 
     // ---------- Frames inside this page (previews, quizzes, frames inside frames) ----------
     // Every level passes the toolbar's state down and history up, so any depth works.
@@ -511,7 +526,7 @@
       if (!m || m.claudeInk !== 1) return false;
       const f = frameOf(src);
       if (!f) return false;
-      if (m.type === 'ready') { f.dataset.inkReady = '1'; if (gotState) { try { src.postMessage(stateMsg(), '*'); } catch (_) {} } }
+      if (m.type === 'ready') { f.dataset.inkReady = '1'; applyOn(); if (gotState) { try { src.postMessage(stateMsg(), '*'); } catch (_) {} } }
       if (m.type === 'did') {
         st.history.push({ type: 'frame', win: src }); st.redo = [];
         if (!isTop) tellTop({ type: 'did' });
@@ -695,6 +710,7 @@
     // Claude Ink in them directly. Other-site previews run their own copy (see bottom).
     function setupFrames() {
       const tryFrames = () => {
+        applyOn();   // new frames appear as you browse
         for (const f of D.querySelectorAll('iframe')) {
           let fw = null;
           try { fw = f.contentWindow; if (!fw || !fw.document || !fw.document.body) continue; } catch (_) { continue; }
