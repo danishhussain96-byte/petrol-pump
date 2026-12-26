@@ -34,4 +34,5 @@ Adds an ink layer to **claude.ai in Safari on iPad**. Pencil writes; finger stil
 - Pencil in the message box still uses iPadOS **Scribble** (handwriting → text)
 - Works inside file previews (.docx, artifacts) shown in claude.ai: ink scrolls with the document; one toolbar controls everything
 - Works on diagrams and images in replies (inline drawings, images, widget frames)
+- Works on interactive pages Claude builds (quizzes, apps), even frames inside frames; writing over a button never presses it
 - Works on desktop too, with a mouse

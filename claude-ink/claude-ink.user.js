@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      2.2.0
+// @version      2.3.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls. Works on file previews too.
 // @match        https://*/*
 // @run-at       document-idle
@@ -414,6 +414,7 @@
       const s = st.cur;
       st.cur = null;
       endLive();
+      quietUntil = Date.now() + 500;   // the tap that ends a stroke must not press a button
       activeId = null;
       if (s.tool === 'eraser') {
         if (st.lastErase && st.lastErase.length) pushHistory({ type: 'erase', strokes: st.lastErase });
@@ -426,6 +427,15 @@
       sync();
     }
     const opt = { capture: true, passive: false };
+    // Writing over a quiz answer or link must not click it
+    let quietUntil = 0;
+    const swallow = e => {
+      if (activeId !== null || Date.now() < quietUntil) {
+        if (inToolbar(e.target)) return;
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+      }
+    };
+    for (const t of ['click', 'mousedown', 'mouseup', 'touchend', 'contextmenu']) D.addEventListener(t, swallow, opt);
     D.addEventListener('pointerdown', onDown, opt);
     D.addEventListener('pointermove', onMove, opt);
     D.addEventListener('pointerup', onUp, opt);
@@ -482,25 +492,66 @@
       body.claude-ink-on{-webkit-user-select:none;user-select:none}
       #claude-ink-canvas[popover]{margin:0;padding:0;border:0;background:transparent;overflow:visible;max-width:none;max-height:none}
       canvas.claude-ink-baked{display:block}
+      body.claude-ink-on iframe:not([data-ink-ready]){pointer-events:none!important}
     `;
     (D.head || D.documentElement).appendChild(css);
     const applyOn = () => D.body.classList.toggle('claude-ink-on', st.on);
+
+    // ---------- Frames inside this page (previews, quizzes, frames inside frames) ----------
+    // Every level passes the toolbar's state down and history up, so any depth works.
+    function frameOf(win) {
+      for (const f of D.querySelectorAll('iframe')) if (f.contentWindow === win) return f;
+      return null;
+    }
+    const stateMsg = () => ({ claudeInk: 1, type: 'state', on: st.on, visible: st.visible, tool: st.tool, color: st.color,
+      size: prefs.size, pressure: prefs.pressure, path: st.path });
+    const broadcast = msg => { for (const f of D.querySelectorAll('iframe')) { try { f.contentWindow.postMessage(msg, '*'); } catch (_) {} } };
+    let gotState = isTop;
+    function fromFrame(m, src) {
+      if (!m || m.claudeInk !== 1) return false;
+      const f = frameOf(src);
+      if (!f) return false;
+      if (m.type === 'ready') { f.dataset.inkReady = '1'; if (gotState) { try { src.postMessage(stateMsg(), '*'); } catch (_) {} } }
+      if (m.type === 'did') {
+        st.history.push({ type: 'frame', win: src }); st.redo = [];
+        if (!isTop) tellTop({ type: 'did' });
+      }
+      return true;
+    }
+    W.__claudeInkLink = fromFrame;
+    const toFrame = (win, cmd) => { try { win.postMessage({ claudeInk: 1, type: 'cmd', cmd }, '*'); } catch (_) {} };
+    function undo() {
+      const h = st.history[st.history.length - 1];
+      if (!h) return;
+      if (h.type === 'frame') { st.history.pop(); st.redo.push(h); toFrame(h.win, 'undo'); return; }
+      undoLocal();
+    }
+    function redo() {
+      const r = st.redo[st.redo.length - 1];
+      if (!r) return;
+      if (r.type === 'frame') { st.redo.pop(); st.history.push(r); toFrame(r.win, 'redo'); return; }
+      redoLocal();
+    }
 
     // =================== FRAME: a file preview inside claude.ai ===================
     if (!isTop) {
       W.addEventListener('message', e => {
         const m = e.data;
-        if (e.source !== W.parent || !m || m.claudeInk !== 1) return;
+        if (!m || m.claudeInk !== 1) return;
+        if (fromFrame(m, e.source)) return;                 // from a frame inside this one
+        if (e.source !== W.parent && !link) return;         // otherwise only the page above
         if (m.type === 'state') {
           Object.assign(st, { on: m.on, visible: m.visible, tool: m.tool, color: m.color });
           prefs.size = m.size; prefs.pressure = m.pressure;
+          gotState = true;
           applyOn();
           if (m.path !== st.path) { st.path = m.path; load(); } else sync();
+          broadcast(stateMsg());                            // pass it on down
         } else if (m.type === 'cmd') {
-          if (m.cmd === 'undo') undoLocal();
-          if (m.cmd === 'redo') redoLocal();
-          if (m.cmd === 'clear') clearLocal();
-        } else if (m.type === 'ping') tellTop({ type: 'ready' });
+          if (m.cmd === 'undo') undo();
+          if (m.cmd === 'redo') redo();
+          if (m.cmd === 'clear') { clearLocal(); broadcast(m); }
+        } else if (m.type === 'ping') { tellTop({ type: 'ready' }); broadcast(m); }
       });
       // Previews inside previews
       setupFrames();
@@ -511,36 +562,7 @@
     }
 
     // =================== TOP: claude.ai page with the toolbar ===================
-    // Frames that run Claude Ink get the Pencil directly; others are made "see-through"
-    // to the Pencil so at least the overlay can draw on them.
-    function frameOf(win) {
-      for (const f of D.querySelectorAll('iframe')) if (f.contentWindow === win) return f;
-      return null;
-    }
-    const stateMsg = () => ({ claudeInk: 1, type: 'state', on: st.on, visible: st.visible, tool: st.tool, color: st.color,
-      size: prefs.size, pressure: prefs.pressure, path: st.path });
-    const broadcast = msg => { for (const f of D.querySelectorAll('iframe')) { try { f.contentWindow.postMessage(msg, '*'); } catch (_) {} } };
-    function fromFrame(m, src) {
-      if (!m || m.claudeInk !== 1) return;
-      const f = frameOf(src);
-      if (!f) return;
-      if (m.type === 'ready') { f.dataset.inkReady = '1'; try { src.postMessage(stateMsg(), '*'); } catch (_) {} }
-      if (m.type === 'did') { st.history.push({ type: 'frame', win: src }); st.redo = []; }
-    }
     W.addEventListener('message', e => fromFrame(e.data, e.source));
-
-    function undo() {
-      const h = st.history[st.history.length - 1];
-      if (!h) return;
-      if (h.type === 'frame') { st.history.pop(); st.redo.push(h); try { h.win.postMessage({ claudeInk: 1, type: 'cmd', cmd: 'undo' }, '*'); } catch (_) {} return; }
-      undoLocal();
-    }
-    function redo() {
-      const r = st.redo[st.redo.length - 1];
-      if (!r) return;
-      if (r.type === 'frame') { st.redo.pop(); st.history.push(r); try { r.win.postMessage({ claudeInk: 1, type: 'cmd', cmd: 'redo' }, '*'); } catch (_) {} return; }
-      redoLocal();
-    }
     function clearAll() {
       if (!W.confirm('Clear all ink on this chat (including file previews)?')) return;
       clearLocal();
@@ -571,7 +593,6 @@
       #claude-ink-bar .more{display:none;flex-direction:column;align-items:center;gap:6px}
       #claude-ink-bar.active .more{display:flex}
       #claude-ink-bar.active #ink-toggle{background:#d97757}
-      body.claude-ink-on iframe:not([data-ink-ready]){pointer-events:none!important}
       #claude-ink-bar[popover]{margin:0;inset:auto;right:10px;top:50%;border:0;color:inherit}
     `;
     D.head.appendChild(barCss);
@@ -663,7 +684,6 @@
     }, 500);
 
     W.__claudeInk = { role, state: st, setOn, undo, redo, redraw, sync };
-    W.__claudeInkLink = fromFrame;
     setupFrames();
     sizeCanvas();
     load();
@@ -686,7 +706,7 @@
             }
           } catch (_) {}
         }
-        if (isTop) broadcast({ claudeInk: 1, type: 'ping' });
+        if (isTop) broadcast({ claudeInk: 1, type: 'ping' });   // frames pass pings on down
       };
       tryFrames();
       W.setInterval(tryFrames, 1500);
