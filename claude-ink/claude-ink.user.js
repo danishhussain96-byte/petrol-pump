@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      2.1.0
+// @version      2.2.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls. Works on file previews too.
 // @match        https://*/*
 // @run-at       document-idle
@@ -194,6 +194,13 @@
           c.quadraticCurveTo(a[0] + o.x, a[1] + o.y, (a[0] + b[0]) / 2 + o.x, (a[1] + b[1]) / 2 + o.y);
           c.stroke();
         }
+        // Finish the line right up to the tip (smoothing stops halfway along the last step)
+        const n = p.length, a = p[n - 2], b = p[n - 1];
+        c.lineWidth = s.width * (0.5 + b[2]);
+        c.beginPath();
+        c.moveTo((a[0] + b[0]) / 2 + o.x, (a[1] + b[1]) / 2 + o.y);
+        c.lineTo(b[0] + o.x, b[1] + o.y);
+        c.stroke();
       }
       c.restore();
     }
@@ -202,12 +209,46 @@
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (!st.visible) return;
       for (const s of st.strokes) if (!s.a) { const o = strokeOrigin(s); if (o) drawStroke(ctx, s, o); }
-      if (st.cur && st.cur.tool !== 'eraser') { const o = strokeOrigin(st.cur); if (o) drawStroke(ctx, st.cur, o); }
+      if (live) drawLive();
+      else if (st.cur && st.cur.tool !== 'eraser') { const o = strokeOrigin(st.cur); if (o) drawStroke(ctx, st.cur, o); }
     }
 
     // ---------- Pinned ink: a small canvas placed inside the text element ----------
     const baked = new Map();          // stroke -> canvas
     const madeRelative = new WeakSet();
+    const ensurePositioned = el => { if (cs(el).position === 'static') { el.style.position = 'relative'; madeRelative.add(el); } };
+
+    // Line being written: drawn INSIDE the element it is pinned to, like finished ink, so it
+    // is exactly under the tip even where a fixed screen layer would be out of line.
+    let live = null;   // { c, k, o }
+    function startLive(el) {
+      endLive();
+      const r = el.getBoundingClientRect();
+      const dpr = W.devicePixelRatio || 1;
+      const vw = D.documentElement.clientWidth || W.innerWidth, vh = W.innerHeight;
+      const c = D.createElement('canvas');
+      c.className = 'claude-ink-baked claude-ink-live';
+      c.setAttribute('aria-hidden', 'true');
+      c.width = Math.round(vw * dpr); c.height = Math.round(vh * dpr);
+      Object.assign(c.style, {
+        position: 'absolute', width: vw + 'px', height: vh + 'px', pointerEvents: 'none', zIndex: '2147482001',
+        margin: '0', padding: '0', border: '0', maxWidth: 'none', maxHeight: 'none', background: 'transparent',
+      });
+      ensurePositioned(el);
+      // Cover the screen as it is now: canvas (0,0) = screen (0,0) at the start of the stroke
+      c.style.left = (-r.left - el.clientLeft) + 'px';
+      c.style.top = (-r.top - el.clientTop) + 'px';
+      el.appendChild(c);
+      const k = c.getContext('2d', { desynchronized: true }) || c.getContext('2d');
+      k.setTransform(dpr, 0, 0, dpr, 0, 0);
+      live = { c, k, o: { x: r.left, y: r.top } };
+    }
+    function drawLive() {
+      if (!live || !st.cur) return;
+      live.k.clearRect(0, 0, live.c.width, live.c.height);
+      if (st.visible) drawStroke(live.k, st.cur, live.o);
+    }
+    function endLive() { if (live) { live.c.remove(); live = null; } }
     function bake(s) {
       const pad = s.width * 1.6 + 4;
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -236,7 +277,7 @@
       if (!el) { if (c) c.remove(); return; }
       if (!c) { c = bake(s); baked.set(s, c); }
       if (c.parentElement !== el) {
-        if (cs(el).position === 'static') { el.style.position = 'relative'; madeRelative.add(el); }
+        ensurePositioned(el);
         // Points are from the element's outer corner; an absolute child starts inside its border
         c.style.left = (+c.dataset.x - el.clientLeft) + 'px';
         c.style.top = (+c.dataset.y - el.clientTop) + 'px';
@@ -342,6 +383,7 @@
       if (!p || !strokeOrigin(st.cur)) { delete st.cur.a; setEl(st.cur, findScroller(e.clientX, e.clientY)); }
       const o = strokeOrigin(st.cur);
       st.cur.pts.push([e.clientX - o.x, e.clientY - o.y, penPressure(e)]);
+      if (st.cur.a) startLive(st.cur._el);
       redraw();
     }
     function onMove(e) {
@@ -371,6 +413,7 @@
       e.preventDefault();
       const s = st.cur;
       st.cur = null;
+      endLive();
       activeId = null;
       if (s.tool === 'eraser') {
         if (st.lastErase && st.lastErase.length) pushHistory({ type: 'erase', strokes: st.lastErase });
