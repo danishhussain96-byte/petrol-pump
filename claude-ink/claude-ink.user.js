@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude Ink
 // @namespace    claude-ink
-// @version      2.5.0
+// @version      2.6.0
 // @description  Write, draw and highlight on claude.ai with Apple Pencil (or a mouse). Finger still scrolls. Works on file previews too.
 // @match        https://*/*
 // @run-at       document-idle
@@ -570,7 +570,8 @@
         const m = e.data;
         if (!m || m.claudeInk !== 1) return;
         if (fromFrame(m, e.source)) return;                 // from a frame inside this one
-        if (e.source !== W.parent && !link) return;         // otherwise only the page above
+        // Anything that isn't from a frame inside this one comes from the page above. (Safari
+        // runs extension scripts in a separate "world", so the sender may not equal W.parent.)
         if (m.type === 'state') {
           Object.assign(st, { on: m.on, visible: m.visible, tool: m.tool, color: m.color });
           prefs.size = m.size; prefs.pressure = m.pressure;
@@ -589,6 +590,8 @@
       sizeCanvas();
       raise();
       tellTop({ type: 'ready' });
+      // Keep asking until the toolbar's settings arrive
+      const ask = W.setInterval(() => { if (gotState) W.clearInterval(ask); else tellTop({ type: 'ready' }); }, 1000);
       return;
     }
 
@@ -730,7 +733,7 @@
           + (f.sandbox && f.sandbox.length ? ' — sandbox: ' + [...f.sandbox].join(' ') : '');
       });
       infoBox.textContent = [
-        'Claude Ink 2.5 — ink ' + (st.on ? 'ON' : 'OFF'),
+        'Claude Ink 2.6 — ink ' + (st.on ? 'ON' : 'OFF'),
         'Frames on this page: ' + fr.length,
         ...rows,
         '',
